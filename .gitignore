@@ -1,0 +1,6 @@
+*.npz
+capture/
+viewer/viewer
+shooter/shooter
+.DS_Store
+__pycache__/

@@ -44,17 +44,20 @@ private struct Spark {
 
 struct Game {
     static let flightHeight: Float = 25
-    static let wallX: Float = 40
+    static let wallX: Float = 54
+    /// 自機の見た目だけを、見る人の方向（画面の手前）へ 22 mm ぶん持ち上げる量。当たり判定と影は元の位置のまま。
+    static let shipLift = SIMD3<Float>(0, -34, 13.7)
+    private static let shipScale: Float = 1.7
     static let maxBlobs = 64
     static let maxTowers = 12
-    private static let playerLimitX: Float = 24
-    private static let playerMinY: Float = -62, playerMaxY: Float = 45
-    private static let playerSpeed: Float = 95
-    private static let shotSpeed: Float = 330, shotInterval: Float = 0.11, shotMaxY: Float = 330
-    private static let scrollSpeed: Float = 60
-    private static let spawnY: Float = 340, despawnY: Float = -110
+    private static let playerLimitX: Float = 36
+    private static let playerMinY: Float = -70, playerMaxY: Float = 90
+    private static let playerSpeed: Float = 130
+    private static let shotSpeed: Float = 560, shotInterval: Float = 0.11, shotMaxY: Float = 620
+    private static let scrollSpeed: Float = 70
+    private static let spawnY: Float = 720, despawnY: Float = -120
     private static let gravity: Float = 160
-    private static let maxEnemies = 14, maxShots = 16, maxSparks = 26
+    private static let maxEnemies = 16, maxShots = 14, maxSparks = 26
 
     private(set) var player = SIMD3<Float>(0, -40, Game.flightHeight)
     private(set) var scroll: Float = 0
@@ -108,19 +111,19 @@ struct Game {
             enemyTimer = max(0.28, 0.9 - time * 0.006) * rand(0.6, 1.4)
             let big = rand(0, 1) < 0.15
             let palette: [SIMD4<Float>] = [SIMD4(1.0, 0.25, 0.35, 0), SIMD4(1.0, 0.55, 0.1, 0), SIMD4(0.85, 0.3, 1.0, 0)]
-            let x = rand(-22, 22)
-            enemies.append(Enemy(position: SIMD3(x, Game.spawnY, Game.flightHeight), speed: big ? 70 : rand(95, 150),
-                                 swayPhase: rand(0, 6.28), swayWidth: big ? 4 : rand(0, 12), baseX: x,
+            let x = rand(-34, 34)
+            enemies.append(Enemy(position: SIMD3(x, Game.spawnY, Game.flightHeight), speed: big ? 120 : rand(160, 250),
+                                 swayPhase: rand(0, 6.28), swayWidth: big ? 5 : rand(0, 14), baseX: x,
                                  radius: big ? 9 : 5, hitPoints: big ? 6 : 1,
                                  color: big ? SIMD4(0.3, 1.0, 0.5, 0) : palette[Int(rand(0, 2.99))]))
         }
         towerTimer -= dt
         if towerTimer <= 0, towers.count < Game.maxTowers {
-            towerTimer = rand(0.35, 0.8)
+            towerTimer = rand(0.25, 0.6)
             let side: Float = rand(0, 1) < 0.5 ? -1 : 1
             let tall = rand(0, 1) < 0.7
-            let half = tall ? SIMD3<Float>(rand(3, 5), rand(4, 9), rand(14, 30)) : SIMD3<Float>(rand(4, 9), rand(4, 9), rand(3, 9))
-            let x = tall ? side * rand(31, 35) : rand(-26, 26)
+            let half = tall ? SIMD3<Float>(rand(3, 5), rand(5, 12), rand(16, 38)) : SIMD3<Float>(rand(4, 9), rand(4, 9), rand(3, 9))
+            let x = tall ? side * rand(44, 49) : rand(-38, 38)
             towers.append(Tower(center: SIMD3(x, Game.spawnY + 20, half.z), half: half))
         }
     }
@@ -176,25 +179,25 @@ struct Game {
         score = max(0, score - 30)
     }
 
-    /// 描画用の楕円体。先頭 solidCount 個は影を落とす（自機と敵）。
-    func blobs() -> (items: [Blob], solidCount: Int) {
+    /// 描画用の楕円体。先頭 playerCount 個が自機、先頭 solidCount 個のうち自発光でないものが影を落とす。
+    func blobs() -> (items: [Blob], solidCount: Int, playerCount: Int) {
         var out: [Blob] = []
         let blink = invulnerable > 0 && Int(time * 12) % 2 == 0
         if !blink {
-            let hull = SIMD4<Float>(0.75, 0.9, 1.0, 0)
-            out.append(Blob(position: player + SIMD3(0, 0, bank * 0.5), radii: SIMD3(3.2, 8, 2.6), color: hull))
-            out.append(Blob(position: player + SIMD3(-5.5, -3, -bank * 2.5), radii: SIMD3(4.5, 3, 0.9), color: SIMD4(0.2, 0.6, 1.0, 0)))
-            out.append(Blob(position: player + SIMD3(5.5, -3, bank * 2.5), radii: SIMD3(4.5, 3, 0.9), color: SIMD4(0.2, 0.6, 1.0, 0)))
+            let hull = SIMD4<Float>(0.75, 0.9, 1.0, 0), wing = SIMD4<Float>(0.2, 0.6, 1.0, 0)
+            let k = Game.shipScale, c = player + Game.shipLift
+            let flicker = 1.6 + sin(time * 40) * 0.5
+            out.append(Blob(position: c + SIMD3(0, 0, bank * 0.5) * k, radii: SIMD3(3.2, 8, 2.6) * k, color: hull))
+            out.append(Blob(position: c + SIMD3(-5.5, -3, -bank * 2.5) * k, radii: SIMD3(4.5, 3, 0.9) * k, color: wing))
+            out.append(Blob(position: c + SIMD3(5.5, -3, bank * 2.5) * k, radii: SIMD3(4.5, 3, 0.9) * k, color: wing))
+            out.append(Blob(position: c + SIMD3(0, -9, 0) * k, radii: SIMD3(1.4, flicker * 1.6, 1.4) * k, color: SIMD4(0.3, 0.8, 1.0, 1)))
         }
+        let playerCount = out.count
         out += enemies.map { Blob(position: $0.position, radii: SIMD3($0.radius, $0.radius, $0.radius * 0.6), color: $0.color) }
         let solid = out.count
-        if !blink {
-            let flicker = 1.6 + sin(time * 40) * 0.5
-            out.append(Blob(position: player + SIMD3(0, -9, 0), radii: SIMD3(1.4, flicker * 1.6, 1.4), color: SIMD4(0.3, 0.8, 1.0, 1)))
-        }
         out += shots.map { Blob(position: $0.position, radii: SIMD3(0.9, 3.2, 0.9), color: SIMD4(1.0, 0.95, 0.4, 1)) }
         out += sparks.map { let r = 0.6 + $0.life * 1.4; return Blob(position: $0.position, radii: SIMD3(r, r, r), color: $0.color) }
-        return (Array(out.prefix(Game.maxBlobs)), min(solid, Game.maxBlobs))
+        return (Array(out.prefix(Game.maxBlobs)), min(solid, Game.maxBlobs), playerCount)
     }
 
     func towerList() -> [Tower] { Array(towers.prefix(Game.maxTowers)) }

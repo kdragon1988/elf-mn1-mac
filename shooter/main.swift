@@ -1,5 +1,5 @@
 // ELF-MN1 用の縦シューティングのサンプル。奥へ伸びる通路を、本体センサーの瞳位置に追従する立体表示で描く。
-// 操作: 矢印キー（または WASD）で移動、弾は自動で出る。Esc で終了。対象の画面が外れたら自動で終了する。
+// 操作: 矢印キー（または WASD）で移動、弾は自動で出る。[ ] で立体の強さ、Esc で終了。対象の画面が外れたら自動で終了する。
 // ビルド: swiftc -O main.swift game.swift ../viewer/tracker.swift -o shooter
 import Cocoa
 import MetalKit
@@ -14,7 +14,7 @@ struct U {
     float4 mid;                    // 縞の式用の両目の中点(画素単位) と、混色防止の帯の幅
     float4 view;                   // time, x0, w, h
     float4 state;                  // scroll, flash, 楕円体の数, 影を落とす楕円体の数
-    float4 counts;                 // 塔の数
+    float4 counts;                 // 塔の数, 背景の立体の強さ（左右の視点の開き。1 で実際の目の間隔）, 自機の楕円体の数（先頭から）, 自機の見た目を持ち上げた量の y
     float4 pos[MAXB]; float4 rad[MAXB]; float4 col[MAXB];
     float4 boxC[MAXT]; float4 boxH[MAXT];
 };
@@ -25,17 +25,19 @@ vertex V vmain(uint vid [[vertex_id]]) {
 }
 // 純正ランタイムの出力に当てはめた縞の式（analysis/weave.json）
 constant float WEAVE_KX = 0.37588687, WEAVE_KY = 0.07742253, WEAVE_G = 7.74483, WEAVE_PHASE = 0.3331, WEAVE_STEP = 0.2029;
-// ゲーム世界は画面に対して 50 度倒してある（画面の上ほど奥になる）
-constant float TILT_S = 0.76604, TILT_C = 0.64279;
-constant float WALL = 40.0, WALL_H = 38.0;
+// ゲーム世界は画面に対して 68 度倒してある（画面の上ほど奥になる）。WORLD_SCALE は世界の 1 が画面の何 mm かで、奥行きが深くなりすぎないよう縮めている
+constant float TILT_S = 0.92718, TILT_C = 0.37461, WORLD_SCALE = 0.6;
+constant float WALL = 54.0, WALL_H = 46.0;
 constant float3 HORIZON = float3(0.42, 0.08, 0.45);
 static float3 rotW(float3 v) { return float3(v.x, TILT_C * v.y - TILT_S * v.z, TILT_S * v.y + TILT_C * v.z); }
-static float3 toW(float3 p) { return rotW(p - float3(0, -60, 8)) + float3(0, -60, 25); }
-static float gridLine(float2 g) { float2 f = abs(fract(g) - 0.5); return smoothstep(0.455, 0.5, max(f.x, f.y)); }
+static float3 toW(float3 p) { return rotW(p - float3(0, -60, 30)) / WORLD_SCALE + float3(0, -60, 25); }
+// 進行方向に沿う線（流れても動かない）ははっきり、横切る線（手前で速く流れてチラつく）は間隔を広く、太く淡くする
+static float alongLine(float v, float cell) { return smoothstep(0.455, 0.5, abs(fract(v / cell) - 0.5)); }
+static float crossBand(float v, float cell) { return smoothstep(0.42, 0.5, abs(fract(v / cell) - 0.5)) * 0.3; }
 
 static float3 trace(float3 ro, float3 rd, constant U &u) {
     float scroll = u.state.x;
-    int nb = int(u.state.z), ns = int(u.state.w), nt = int(u.counts.x);
+    int nb = int(u.state.z), ns = int(u.state.w), nt = int(u.counts.x), np = int(u.counts.z);
     float best = 1e9;
     float3 col = mix(float3(0.01, 0.0, 0.04), HORIZON, exp(-abs(rd.z) * 7.0));
     float3 hit = ro + rd * 1e4;
@@ -45,10 +47,12 @@ static float3 trace(float3 ro, float3 rd, constant U &u) {
         if (abs(p.x) <= WALL) {
             float sh = 1.0;
             for (int i = 0; i < ns; i++) {
-                float d = length((p.xy - u.pos[i].xy) / (u.rad[i].xy * 1.3));
+                if (u.col[i].w > 0.5) continue;
+                float2 c2 = u.pos[i].xy - (i < np ? float2(0.0, u.counts.w) : float2(0.0));   // 自機の影は持ち上げる前の位置に落とす
+                float d = length((p.xy - c2) / (u.rad[i].xy * 1.3));
                 sh *= mix(0.25, 1.0, smoothstep(0.5, 1.1, d));
             }
-            col = (float3(0.02, 0.03, 0.09) + gridLine(float2(p.x, p.y + scroll) / 20.0) * float3(0.1, 0.75, 1.0)) * sh;
+            col = (float3(0.03, 0.05, 0.13) + max(alongLine(p.x, 27.0), crossBand(p.y + scroll, 110.0)) * float3(0.1, 0.65, 0.9)) * sh;
         } else col = float3(0.005, 0.0, 0.02);
     }
     for (int s = -1; s <= 1; s += 2) {                  // 左右の壁
@@ -57,7 +61,7 @@ static float3 trace(float3 ro, float3 rd, constant U &u) {
             float3 p = ro + rd * t;
             if (p.z >= 0.0 && p.z <= WALL_H) {
                 best = t; hit = p;
-                col = float3(0.05, 0.01, 0.08) + gridLine(float2(p.y + scroll, p.z + 1.0) / 19.0) * float3(1.0, 0.2, 0.8);
+                col = float3(0.07, 0.02, 0.11) + max(alongLine(p.z, WALL_H / 3.0), crossBand(p.y + scroll, 110.0)) * float3(0.9, 0.2, 0.75);
             }
         }
     }
@@ -75,7 +79,7 @@ static float3 trace(float3 ro, float3 rd, constant U &u) {
         }
     }
     float3 L = normalize(float3(-0.3, -0.45, 0.85));
-    for (int i = 0; i < nb; i++) {                      // 自機、敵、弾、火花
+    for (int i = np; i < nb; i++) {                     // 敵、弾、火花（自機は traceShip で別に描く）
         float3 r = u.rad[i].xyz;
         float3 oc = (ro - u.pos[i].xyz) / r, d = rd / r;
         float a = dot(d, d), b = dot(oc, d), c = dot(oc, oc) - 1.0;
@@ -92,8 +96,8 @@ static float3 trace(float3 ro, float3 rd, constant U &u) {
             }
         }
     }
-    col = mix(col, HORIZON, smoothstep(170.0, 430.0, hit.y));     // 遠くほど霞む
-    for (int i = 0; i < nb; i++) {                      // 光るものの光彩
+    col = mix(col, HORIZON, smoothstep(200.0, 640.0, hit.y));     // 遠くほど霞む
+    for (int i = np; i < nb; i++) {                     // 光るものの光彩
         if (u.col[i].w < 0.5) continue;
         float3 r = u.rad[i].xyz * 2.2;
         float3 oc = (ro - u.pos[i].xyz) / r, d = rd / r;
@@ -101,6 +105,31 @@ static float3 trace(float3 ro, float3 rd, constant U &u) {
         if (tc > 0.0 && tc < best + 2.0) { float3 m = oc + d * tc; col += u.col[i].xyz * exp(-dot(m, m) * 2.5) * 0.7; }
     }
     return clamp(col + u.state.y * float3(0.6, 0.05, 0.05), 0.0, 1.0);
+}
+
+// 自機だけを描く。rgb と、当たったかどうか（a）を返す。背景より強い立体で描いて手前に浮かせるために分けてある。
+static float4 traceShip(float3 ro, float3 rd, constant U &u) {
+    int np = int(u.counts.z);
+    float best = 1e9; float4 outc = float4(0);
+    float3 L = normalize(float3(-0.3, -0.45, 0.85));
+    float3 glow = float3(0);
+    for (int i = 0; i < np; i++) {
+        float3 r = u.rad[i].xyz;
+        float3 oc = (ro - u.pos[i].xyz) / r, d = rd / r;
+        float a = dot(d, d), b = dot(oc, d), c = dot(oc, oc) - 1.0;
+        float disc = b * b - a * c;
+        if (u.col[i].w > 0.5) { float3 m = (oc + d * (-b / a)) / 2.2; glow += u.col[i].xyz * exp(-dot(m, m) * 2.5) * 0.7; }
+        if (disc <= 0.0) continue;
+        float t = (-b - sqrt(disc)) / a;
+        if (t <= 0.0 || t >= best) continue;
+        best = t;
+        float3 n = normalize((ro + rd * t - u.pos[i].xyz) / (r * r));
+        float3 base = u.col[i].xyz;
+        float3 c3 = u.col[i].w > 0.5 ? base * 1.3
+            : base * (0.22 + 0.78 * max(0.0, dot(n, L))) + pow(max(0.0, dot(reflect(rd, n), L)), 24.0) * 0.6 + pow(1.0 - max(0.0, dot(n, -rd)), 3.0) * base * 0.5;
+        outc = float4(c3, 1.0);
+    }
+    return float4(outc.rgb + glow * (1.0 - outc.a), max(outc.a, min(1.0, length(glow))));
 }
 
 fragment float4 fmain(V in [[stage_in]], constant U &u [[buffer(0)]]) {
@@ -116,9 +145,15 @@ fragment float4 fmain(V in [[stage_in]], constant U &u [[buffer(0)]]) {
     bool3 dark = edge < float3(u.mid.w * 0.5);
     float mm = 68.04 / w;
     float3 sp = toW(float3((lx + 0.5 - w * 0.5) * mm, (h * 0.5 - y - 0.5) * mm, 0));
-    float3 el = toW(u.eyeL.xyz), er = toW(u.eyeR.xyz);
+    // 奥行きの深い場面をそのまま描くと左右の絵のずれが大きすぎて重ねて見られないので、視点の開きを縮める。
+    // 頭を動かしたときの見え方（両目の中点）は実際のまま。
+    float3 em = (u.eyeL.xyz + u.eyeR.xyz) * 0.5;
+    float3 el = toW(mix(em, u.eyeL.xyz, u.counts.y)), er = toW(mix(em, u.eyeR.xyz, u.counts.y));
     float3 cl = trace(el, normalize(sp - el), u);
     float3 cr = trace(er, normalize(sp - er), u);
+    float3 fl = toW(u.eyeL.xyz), fr = toW(u.eyeR.xyz);            // 自機は実際の目の位置で描く
+    float4 sl = traceShip(fl, normalize(sp - fl), u), sr = traceShip(fr, normalize(sp - fr), u);
+    cl = clamp(mix(cl, sl.rgb, sl.a), 0.0, 1.0); cr = clamp(mix(cr, sr.rgb, sr.a), 0.0, 1.0);
     float3 o = float3(left.x ? cl.x : cr.x, left.y ? cl.y : cr.y, left.z ? cl.z : cr.z);
     return float4(dark.x ? 0.0 : o.x, dark.y ? 0.0 : o.y, dark.z ? 0.0 : o.z, 1);
 }
@@ -145,6 +180,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let pipeline: MTLRenderPipelineState
     let tracker: EyeTracker?
     var input = Input()
+    /// 立体の強さ。[ ] キーで変える。
+    private(set) var stereoStrength: Float = 0.4
+    func adjustStereo(by delta: Float) {
+        stereoStrength = min(1.0, max(0.05, stereoStrength + delta))
+        print(String(format: "stereoStrength=%.2f", stereoStrength)); fflush(stdout)
+    }
     private var game = Game()
     private var lastFrame = Date()
     private var lastStatus = Date.distantPast
@@ -188,7 +229,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let head: [Float] = [l.x, l.y, l.z, 0, r.x, r.y, r.z, 0, mid.x, mid.y, mid.z, EyeMapping.guardBand,
                              Float(Date().timeIntervalSince(start)), ((w - aw) / 2).rounded(), aw, h,
                              game.scroll, game.flash, Float(blobs.items.count), Float(blobs.solidCount),
-                             Float(towers.count), 0, 0, 0]
+                             Float(towers.count), stereoStrength, Float(blobs.playerCount), Game.shipLift.y]
         let positions: [Float] = pad(blobs.items, Game.maxBlobs) { [$0.position.x, $0.position.y, $0.position.z, 0] }
         let radii: [Float] = pad(blobs.items, Game.maxBlobs) { [$0.radii.x, $0.radii.y, $0.radii.z, 0] }
         let colors: [Float] = pad(blobs.items, Game.maxBlobs) { [$0.color.x, $0.color.y, $0.color.z, $0.color.w] }
@@ -234,6 +275,8 @@ final class GameView: MTKView {
     }
     override func keyDown(with e: NSEvent) {
         if e.keyCode == 53 { NSApp.terminate(nil) }
+        if e.keyCode == 33 { renderer?.adjustStereo(by: -0.05) }   // [
+        if e.keyCode == 30 { renderer?.adjustStereo(by: 0.05) }    // ]
         set(e.keyCode, true)
     }
     override func keyUp(with e: NSEvent) { set(e.keyCode, false) }
